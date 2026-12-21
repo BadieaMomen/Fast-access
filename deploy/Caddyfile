@@ -1,0 +1,36 @@
+# deploy/Caddyfile — HTTPS front door for the admin dashboard + API.
+#
+# Serves the built React app at / and proxies /api/* to the FastAPI service
+# on 127.0.0.1:8001 (prefix stripped). Browser and API share one origin, so
+# no CORS is needed. Caddy obtains and renews the Let's Encrypt certificate
+# for PANEL_DOMAIN automatically (DNS A record must point at the droplet,
+# TCP 80 + 443 open).
+
+{$PANEL_DOMAIN} {
+	encode zstd gzip
+
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:{$API_PORT:8001}
+	}
+
+	handle {
+		root * /srv/vpn-admin
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		# The app loads nothing from other origins; QR codes are inline SVG.
+		Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

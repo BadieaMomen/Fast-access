@@ -1,0 +1,83 @@
+# =============================================================================
+# docker-compose.yml — VPN Platform Stack (API + PostgreSQL)
+# =============================================================================
+# الهدف العام (Purpose):
+#   تشغيل منظومة الـ VPN كاملة على السيرفر بضغطة واحدة عبر تنسيق حاويتي:
+#   1. `db`: قاعدة بيانات PostgreSQL 16 مع تخزين دائم (Volume) وفحص صحة.
+#   2. `api`: خدمة التحكم FastAPI المتصلة بقاعدة البيانات وبأداة WireGuard.
+#
+# مهمته بالنسبة للسيرفر (Server Role):
+#   - عزل قاعدة البيانات داخل شبكة داخلية وربطها فقط عند الحاجة على localhost.
+#   - تمرير متغيرات البيئة الحساسة من ملف `.env` فقط دون تضمينها في الصورة.
+#   - منح الحاوية صلاحيات `NET_ADMIN` و`NET_RAW` وجهاز `/dev/net/tun`
+#     دون استخدام `--privileged` لتقليل سطح الهجوم (Attack Surface).
+#   - ملاحظة مهمة للتشغيل الفعلي على السيرفر: إذا كانت واجهة `wg0` مُنشأة على
+#     نظام المضيف (Host) مباشرةً وليس داخل الحاوية، فعّل `network_mode: host`
+#     على خدمة `api` حتى يرى `wg` واجهة `wg0` الخاصة بالسيرفر.
+# =============================================================================
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vpn_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-vpn_platform}
+    volumes:
+      - vpn_platform_db_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vpn_app} -d ${POSTGRES_DB:-vpn_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-vpn_app}:${POSTGRES_PASSWORD}@127.0.0.1:5433/${POSTGRES_DB:-vpn_platform}
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    # No /dev/net/tun needed: the API only drives the host's kernel
+    # WireGuard interface over netlink, it never creates a tun device.
+    # Bound to loopback only: reach it through a TLS reverse proxy (Caddy) or
+    # an SSH tunnel, never directly from the internet. --proxy-headers lets
+    # the API see the real client IP once Caddy sits in front of it.
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 127.0.0.1 --port ${API_PORT:-8001} --proxy-headers --forwarded-allow-ips 127.0.0.1"]
+
+  # Optional HTTPS front end: React admin dashboard + /api reverse proxy.
+  # Started only with the "web" profile:
+  #   docker compose --profile web up -d --build
+  # Needs PANEL_DOMAIN in .env, a DNS A record to this droplet, TCP 80/443 open.
+  web:
+    profiles: ["web"]
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    # Host network: reaches the API on 127.0.0.1 (which stays private) and
+    # binds 80/443 directly.
+    network_mode: host
+    environment:
+      PANEL_DOMAIN: ${PANEL_DOMAIN:-}   # required for this profile (see .env.example)
+      API_PORT: ${API_PORT:-8001}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  vpn_platform_db_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,37 @@
+# /etc/wireguard/wg0.conf — server side of the VPN tunnel
+#
+# Copy to /etc/wireguard/wg0.conf (chmod 600), then replace:
+#   <SERVER_PRIVATE_KEY>  contents of /etc/wireguard/server_private.key
+#   eth0                  your public interface (`ip route show default`);
+#                         eth0 on DigitalOcean droplets
+#
+# Why the FORWARD rules matter (the "handshake OK but no internet" bug):
+#   Docker sets the host's iptables FORWARD policy to DROP. A rule that only
+#   accepts traffic coming IN from wg0 lets the phone's requests out, but the
+#   replies coming back from the internet towards wg0 hit the DROP policy.
+#   The tunnel shows a handshake and sent bytes, yet nothing ever loads.
+#   So we accept both directions, and insert (-I) instead of append (-A) so
+#   the rules sit ahead of anything that ends in DROP.
+#
+# Peers are NOT listed here: the API adds them at runtime with `wg set`
+# (and re-adds active ones when it starts). Do not enable SaveConfig.
+
+[Interface]
+Address = 10.10.0.1/24
+ListenPort = 51820
+PrivateKey = <SERVER_PRIVATE_KEY>
+# Safe for mobile networks and DigitalOcean (1500 on eth0 minus WG overhead).
+MTU = 1420
+
+# Allow tunnel -> internet, and internet -> tunnel replies.
+PostUp = iptables -I FORWARD 1 -i %i -j ACCEPT
+PostUp = iptables -I FORWARD 1 -o %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+# Rewrite the client's 10.10.0.x source to the droplet's public IP.
+PostUp = iptables -t nat -A POSTROUTING -s 10.10.0.0/24 -o eth0 -j MASQUERADE
+# Avoid stalled HTTPS pages on networks with a smaller path MTU.
+PostUp = iptables -t mangle -A FORWARD -o %i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+
+PostDown = iptables -D FORWARD -i %i -j ACCEPT
+PostDown = iptables -D FORWARD -o %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s 10.10.0.0/24 -o eth0 -j MASQUERADE
+PostDown = iptables -t mangle -D FORWARD -o %i -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu

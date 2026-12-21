@@ -1,0 +1,51 @@
+# tests/e2e/compose.yml — full-stack test environment (run via tests/e2e/run.sh).
+# api:    the real API image + a real kernel wg0 in its network namespace
+#         (stands in for the droplet), API runs as the unprivileged `app` user.
+# web:    the real Caddy + React image, serving /api like production.
+# client: a WireGuard peer that imports the provisioned config and handshakes.
+name: vpn-e2e
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vpn_app
+      POSTGRES_PASSWORD: e2e-db-pass
+      POSTGRES_DB: vpn_platform
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vpn_app -d vpn_platform"]
+      interval: 2s
+      retries: 30
+  api:
+    image: vpn-e2e-api
+    pull_policy: never
+    user: root
+    cap_add: [NET_ADMIN]
+    environment:
+      SECRET_KEY_AUTH: e2e-secret-key-auth-0123456789abcdef0123456789
+      PROVISIONING_API_KEY: e2e-provisioning-key-0123456789abcdef012345
+      ADMIN_API_KEY: e2e-admin-key-0123456789abcdef0123456789abcdef
+      DATABASE_URL: postgresql+psycopg2://vpn_app:e2e-db-pass@db:5432/vpn_platform
+      WG_INTERFACE: wg0
+      WG_SUBNET: 10.10.0.0/24
+    volumes: ["./:/e2e:ro"]
+    command: ["sh", "/e2e/server-init.sh"]
+    ports: ["127.0.0.1:18080:80"]
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    image: vpn-e2e-web
+    pull_policy: never
+    network_mode: service:api
+    environment:
+      PANEL_DOMAIN: ":80"
+      API_PORT: "8001"
+    depends_on: [api]
+  client:
+    image: vpn-e2e-api
+    pull_policy: never
+    user: root
+    cap_add: [NET_ADMIN]
+    volumes: ["./:/e2e:ro"]
+    command: ["sh", "/e2e/client-init.sh"]
+    depends_on: [api]
